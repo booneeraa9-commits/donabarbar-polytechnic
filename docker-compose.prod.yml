@@ -1,0 +1,67 @@
+# Production Docker Compose for DBPCMS
+# Use this for actual deployment (not local dev).
+#
+# Usage:
+#   1. Create a .env file with POSTGRES_PASSWORD, JWT_ACCESS_SECRET, JWT_REFRESH_SECRET
+#   2. docker compose -f docker-compose.prod.yml up -d --build
+#   3. docker compose -f docker-compose.prod.yml exec api npx prisma migrate deploy
+#   4. docker compose -f docker-compose.prod.yml exec api npm run db:seed
+#   5. Open http://localhost:3000
+
+services:
+  # ─── PostgreSQL ───
+  postgres:
+    image: postgres:16-alpine
+    container_name: dbpcms-postgres-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dbpcms}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-dbpcms}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - dbpcms_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-dbpcms}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # No port mapping in production — only the API container talks to it
+
+  # ─── Backend API ───
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: dbpcms-api-prod
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-dbpcms}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-dbpcms}?schema=public
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET is required}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+    ports:
+      - '4000:4000'
+
+  # ─── Frontend (nginx serving the built React app) ───
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: dbpcms-web-prod
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - '3000:80'
+
+volumes:
+  dbpcms_pgdata:
+    name: dbpcms_pgdata
